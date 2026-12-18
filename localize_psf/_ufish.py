@@ -27,7 +27,7 @@ def load_ufish(weights: str, device: str) -> UFish:
         # ORT searches the installed NVIDIA component wheels and PyTorch's Windows DLLs.
         ort.preload_dlls()
 
-    detector = UFish(device=device)
+    detector = UFish(device="cuda:1")
     if Path(weights).is_file():
         detector.load_weights(weights_path=weights)
     else:

@@ -10,6 +10,9 @@ import localize_psf
 # from examples.localize_ufish_prior import localize_ufish_prior
 import ufish 
 from ufish.api import UFish
+import numpy as np
+import zarr
+from zarr.core.group import GroupMetadata
 
 def parse_args():
     parser = argparse.ArgumentParser(
@@ -22,10 +25,38 @@ def parse_args():
     )
     return parser.parse_args()
 
+def _load_ome_zarr_image_array(path: Path) -> np.ndarray:
+    """Load the image array from an OME-Zarr group."""
+
+    print(path)
+    root = zarr.open_group(str(path), mode="r")
+    array_keys = list(root.array_keys())
+    if not array_keys:
+        raise RuntimeError(f"No arrays were found inside OME-Zarr group {path!s}.")
+
+    array_name = "0" if "0" in array_keys else array_keys[0]
+    return root[array_name]
+
+_original_group_from_dict = GroupMetadata.from_dict.__func__
+
+def _ignore_extra_attributes(cls, data):
+    data = dict(data)
+    data.pop("extra_attributes", None)
+    return _original_group_from_dict(cls, data)
+
+GroupMetadata.from_dict = classmethod(_ignore_extra_attributes)
+
 def main(root_path: Path):
 
     import cupy as cp
     import torch
+    import onnxruntime as ort
+  
+    import dask.array as da
+
+    ort.preload_dlls()
+    device = f"cuda:{torch.cuda.current_device()}"
+
     print("CUDA available:", torch.cuda.is_available())
     print("CUDA version:", torch.version.cuda)
     print("GPU count:", torch.cuda.device_count())
@@ -39,33 +70,48 @@ def main(root_path: Path):
     # torch.cuda.set_device(local_gpu_id)
     # cp.cuda.Device(local_gpu_id).use() 
 
-
-    import onnxruntime as ort
-
     print("ONNX Runtime version:", ort.__version__)
     print("Device:", ort.get_device())
     print("Available providers:", ort.get_available_providers())
     print("CUDA available:", "CUDAExecutionProvider" in ort.get_available_providers())
 
-    session = ort.InferenceSession(
-        "model.onnx",
-        providers=[
-            ("CUDAExecutionProvider", {"device_id": 0}),
-            "CPUExecutionProvider",
-        ],
-    )
+    # session = ort.InferenceSession(
+    #     # "model.onnx",
+    #     providers=[
+    #         ("CUDAExecutionProvider", {"device_id": 0}),
+    #         "CPUExecutionProvider",
+    #     ],
+    # )
 
-    print(session.get_providers())
+    # print(session.get_providers())
 
 
     root_path = Path(root_path).expanduser().resolve()
 
-    ufish = UFish()
+    ufish = UFish(device=device)
     ufish.load_weights()
+    print(device)
 
-    input_path_tiff = root_path / "fused"
-    input_path_zarr = root_path / "qi2labdatastore" / "readouts" # stored by tile, bit then look in registered_decon_data.ome.zarr
-    output_path = root_path / "big_fish" / "results" / "all_tiles_3D"
+
+    # construct the file path
+    input_path = (
+        root_path
+        / Path("qi2labdatastore")
+        / Path("readouts")
+        / Path("tile0000")
+        / Path("bit005")
+        / Path("registered_decon_data.ome.zarr")
+    )
+
+    # load image data from zarr file
+    im_data[0, :] = da.from_array(
+        _load_ome_zarr_image_array(input_path),
+        chunks=im_shape,
+    ).astype(np.uint16)  
+
+    # input_path_tiff = root_path / "fused"
+    # input_path_zarr = root_path / "qi2labdatastore" / "readouts" # stored by tile, bit then look in registered_decon_data.ome.zarr
+    # output_path = root_path / "big_fish" / "results" / "all_tiles_3D"
 
     # Create output directory if needed
     output_path.mkdir(parents=True, exist_ok=True)
@@ -80,7 +126,8 @@ def main(root_path: Path):
     # lambda_red = 670 # Alexa647
     # lambda_yellow = 590 # Atto565
     
-    image = zarr.open(str(input_path_zarr / "tile0000" / "bit001" / "registered_decon_data.ome.zarr" / "0"))
+    # z = zarr.open(str(input_path_zarr / "tile0000" / "bit001" / "registered_decon_data.ome.zarr"))
+    # image = z[:]
 
     spots = ufish.predict(image)
 
